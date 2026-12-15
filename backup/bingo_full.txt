@@ -1,0 +1,616 @@
+warning: Failed to set cwd to temp dir
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bingo Blast</title>
+<style>
+  :root{
+    --bg:#0b1020;
+    --panel:rgba(255,255,255,.06);
+    --line:rgba(255,255,255,.14);
+    --txt:#e9f0ff;
+    --dim:#9aa7c7;
+    --green:#22d372;
+    --gold:#ffc857;
+    --pink:#ff5d8f;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;
+    min-height:100vh;
+    font-family:"Segoe UI", system-ui, -apple-system, sans-serif;
+    color:var(--txt);
+    background:radial-gradient(1200px 700px at 15% -10%, #1b2a5e 0%, transparent 60%),
+               radial-gradient(900px 600px at 90% 10%, #3a1f4d 0%, transparent 55%),
+               linear-gradient(#0b1020,#070a18);
+    padding:18px;
+  }
+  h1{margin:0;font-size:clamp(22px,4vw,34px);letter-spacing:.5px}
+  .sub{color:var(--dim);font-size:13px;margin-top:6px}
+
+  header{display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-bottom:18px}
+  .controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+
+  button{
+    border:none;border-radius:14px;padding:12px 20px;font-size:15px;font-weight:700;
+    cursor:pointer;color:#fff;transition:transform .12s ease, filter .12s ease,
+    box-shadow .12s ease;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px var(--line);
+  }
+  button:hover{transform:translateY(-2px);filter:brightness(1.12)}
+  button:active{transform:translateY(0)}
+  button.primary{
+    background:linear-gradient(135deg,#1f8cff,#7d2dff);
+    box-shadow:0 12px 26px rgba(45,90,255,.35), inset 0 0 0 1px rgba(255,255,255,.25);
+  }
+  button.primary.pulse{animation:pulse 1.4s ease infinite}
+  @keyframes pulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.3)}}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  .chip-btn{font-family:ui-monospace,Consolas,monospace;font-size:14px}
+
+  .layout{display:flex;gap:20px;align-items:start;flex-wrap:wrap}
+
+  /* board */
+  .board-wrap{flex:1;min-width:320px}
+  .board{
+    width:100%;max-width:470px;aspect-ratio:1;display:grid;
+    grid-template-columns:repeat(5,1fr);gap:8px;
+  }
+  .cell{
+    position:relative;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(#fdfefe,#e6edf7);
+    border-radius:14px;font-size:clamp(17px,3.2vw,30px);font-weight:800;color:#2a3550;
+    box-shadow:inset 0 2px 0 #fff, 0 3px 6px rgba(0,0,0,.25);
+    transition:transform .15s ease;
+    user-select:none;
+  }
+  .cell.marked{
+    background:linear-gradient(#38f0a4,#12b874);color:#fff;
+    animation:pop .35s cubic-bezier(.2,.9,.3,1.4);
+    box-shadow:0 0 22px rgba(46,240,170,.45), inset 0 2px 0 rgba(255,255,255,.6);
+  }
+  @keyframes pop{0%{transform:scale(1)}55%{transform:scale(1.16)}100%{transform:scale(1)}}
+  .cell.marked::after{
+    content:"✔";position:absolute;top:4px;right:7px;font-size:.45em;color:#0f2b21;
+    font-weight:900;
+  }
+  .cell.free{
+    background:linear-gradient(#fff6da,#ffd98a);color:#b8860b;
+    box-shadow:0 0 18px rgba(255,200,87,.4), inset 0 2px 0 #fff;
+  }
+  .cell.ping{animation:ping .5s ease}
+  @keyframes ping{0%,100%{transform:scale(1);box-shadow:inset 0 2px 0 #fff}50%{transform:scale(1.2);box-shadow:0 0 30px rgba(255,93,143,.9)}}
+
+  /* panel */
+  .panel{flex:0 1 300px;min-width:260px;background:var(--panel);border-radius:18px;padding:16px;box-shadow:inset 0 0 0 1px var(--line)}
+  .roundbar{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+  .roundnum{font-size:20px;font-weight:800;color:var(--gold)}
+  .pips{display:flex;gap:6px}
+  .pip{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.18)}
+  .pip.on{background:var(--green);box-shadow:0 0 10px var(--green)}
+
+  .score{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:12px;background:rgba(0,0,0,.25);margin-bottom:14px}
+  .score small{color:var(--dim)}
+  .score b{font-size:26px;font-family:ui-monospace,Consolas,monospace;color:var(--green)}
+
+  .nowbox{text-align:center;padding:14px;border-radius:14px;background:rgba(0,0,0,.3);margin-bottom:12px}
+  .nowlabel{color:var(--dim);font-size:12px;letter-spacing:2px;text-transform:uppercase}
+  .current{
+    width:88px;height:88px;margin:10px auto;display:flex;align-items:center;justify-content:center;
+    border-radius:50%;font-size:36px;font-weight:900;background:radial-gradient(circle at 30% 25%,#fff,#b7c4e0);
+    color:#2a3550;box-shadow:0 10px 24px rgba(0,0,0,.35);
+  }
+  .current.calling{animation:spinpop .4s ease}
+  @keyframes spinpop{0%{transform:scale(.6);opacity:0}100%{transform:scale(1);opacity:1}}
+  .calls{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;max-height:78px;overflow:auto}
+  .cchip{
+    min-width:34px;padding:5px 7px;text-align:center;border-radius:9px;font-size:13px;
+    font-family:ui-monospace,Consolas,monospace;background:rgba(255,255,255,.08);color:#cfe;
+  }
+  .cchip.hit{background:var(--green);color:#033b26;font-weight:700}
+
+  .log{height:150px;overflow:auto;border-radius:12px;padding:10px;background:rgba(0,0,0,.28);
+    font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.6}
+  .log div{color:#9fb4d9}
+  .log b.hit{color:#7fffc0}
+  .log b.bingo{color:var(--gold);font-weight:800}
+
+  /* overlay */
+  .overlay{
+    position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+    background:rgba(4,7,18,.86);backdrop-filter:blur(6px);padding:20px;z-index:20;
+  }
+  .overlay.show{display:flex}
+  .overcard{
+    background:linear-gradient(#191f3d,#0e1329);border-radius:22px;padding:28px 34px;text-align:center;
+    box-shadow:inset 0 0 0 1px var(--line), 0 20px 50px rgba(0,0,0,.6);max-width:440px;width:100%;
+  }
+  .overcard h2{margin:0 0 6px;font-size:28px}
+  .finalbig{font-size:56px;font-family:ui-monospace,Consolas,monospace;color:var(--green);margin:8px 0;text-shadow:0 0 30px rgba(46,240,170,.5)}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:14px}
+  td,th{padding:8px 10px;text-align:right;border-bottom:1px solid rgba(255,255,255,.08)}
+  th:first-child,td:first-child{text-align:left;color:var(--dim)}
+
+  /* ---- coins + round-end reward shop ---- */
+  .shopcard{max-width:520px}
+  .convline{color:var(--dim);font-size:14px;min-height:22px;line-height:1.6}
+  .coinrow{display:flex;align-items:center;justify-content:center;gap:8px;margin:12px 0 4px;font-weight:700;color:var(--gold);font-size:17px}
+  .coinrow b{font-family:ui-monospace,Consolas,monospace;font-size:26px}
+  .sectionlabel{color:var(--dim);font-size:12px;letter-spacing:2px;text-transform:uppercase;margin:18px 0 9px}
+
+  .rewardrow{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+  .reward{
+    width:118px;padding:14px 10px;border-radius:16px;
+    background:linear-gradient(140deg,#2a2f5e,#171b33);
+    box-shadow:inset 0 0 0 1px var(--line),0 8px 18px rgba(0,0,0,.4);transition:transform .12s ease;
+  }
+  .reward:hover{transform:translateY(-3px)}
+  .reward.disabled{opacity:.5;cursor:not-allowed}
+  .reward.taken{box-shadow:inset 0 0 0 2px var(--green),0 8px 18px rgba(0,0,0,.4)}
+  .reward .ricon{font-size:26px;line-height:1.3}
+  .reward .rlab{font-size:14px;font-weight:800;margin-top:2px;color:var(--gold);font-family:ui-monospace,Consolas,monospace}
+  .reward.missed{opacity:.35;cursor:not-allowed;filter:saturate(.6)}
+  .reward.missed .rlab{color:var(--dim);text-decoration:line-through}
+  .reward .rsub{font-size:12px;margin-top:3px;color:var(--green);font-weight:700}
+  .reward.missed .rsub{color:#ff5d8f}
+
+  /* ---- buying a square mid-round ---- */
+  .cell.buyable{cursor:pointer}
+  .cell.buyable:hover{transform:translateY(-3px);box-shadow:0 0 18px rgba(255,200,87,.55), inset 0 2px 0 #fff}
+  .cell.notbuy{cursor:not-allowed}
+
+  /* a bought square is paid for right now: gold cell with a coin badge */
+  .cell.bought{background:linear-gradient(#ffd98a,#dd9c11);color:#3a2704}
+  .cell.bought::after{content:"💰";color:#6b3f02}
+  .confetti{position:absolute;top:-24px;width:9px;height:16px;border-radius:3px;animation:fall linear forwards}
+  @keyframes fall{to{transform:translateY(110vh) rotate(720deg)}}
+  @media (max-width:560px){.layout{flex-direction:column}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🎯 BINGO BLAST</h1>
+    <div class="sub">Random card each round · numbers 0–50 · center is free · click an unmarked square mid-round to buy it · points convert to coins at round end</div>
+  </div>
+  <div class="controls">
+    <button id="speedBtn" class="chip-btn" title="Change calling speed">⏩ 1x</button>
+    <button id="soundBtn" class="chip-btn" title="Toggle sound">🔊</button>
+    <button id="startBtn" class="primary pulse">Start Round</button>
+  </div>
+</header>
+
+<div class="layout">
+  <div class="board-wrap">
+    <div id="board" class="board"></div>
+  </div>
+
+  <div class="panel">
+    <div class="roundbar">
+      <span class="roundnum" id="roundLabel">Ready</span>
+      <div class="pips" id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
+    </div>
+
+    <div class="score">
+      <div>
+        <small>Total points</small><br />
+        <b id="total">0</b>
+      </div>
+      <div style="text-align:right">
+        <small>This round</small><br />
+        <b id="roundScore" style="font-size:18px">0</b>
+      </div>
+      <div style="text-align:center;margin-left:10px">
+        <small>Coins</small><br />
+        <b id="coins" style="color:var(--gold);font-size:20px">&#128176; 5</b>
+      </div>
+    </div>
+
+    <div class="nowbox">
+      <div class="nowlabel">Now calling</div>
+      <div id="current" class="current" aria-live="polite">–</div>
+      <div class="calls" id="calledList"></div>
+    </div>
+
+    <div class="log" id="log"></div>
+  </div>
+</div>
+
+<!-- Round-end shop: convert points to coins, pick one of three rewards (all amounts visible) -->
+<div class="overlay" id="shop">
+  <div class="overcard shopcard">
+    <h2 id="shopTitle">Round complete</h2>
+    <div class="convline" id="convLine"></div>
+    <div class="coinrow"><span>&#128176; Your coins</span><b id="shopCoins">0</b></div>
+
+    <div class="sectionlabel">Pick a reward · all three shown, the ones you pass are marked as missed</div>
+    <div class="rewardrow" id="rewardRow"></div>
+
+    <button class="primary" id="shopContinue" onclick="leaveShop()">Next round</button>
+  </div>
+</div>
+
+<div id="fx"></div>
+
+<div class="overlay" id="overlay">
+  <div class="overcard">
+    <h2>Game Over!</h2>
+    <div style="color:var(--dim);font-size:13px">Total points</div>
+    <div class="finalbig" id="finalTotal">0</div>
+    <div id="rating" style="color:var(--gold);font-size:15px;min-height:24px;margin-top:6px"></div>
+    <div id="coinSummary" style="color:var(--dim);font-size:13px;margin-top:8px"></div>
+    <table id="breakdown"></table>
+    <button class="primary" onclick="restart()">Play Again</button>
+  </div>
+</div>
+
+<!-- ==========================================================
+     GAMEPLAY BALANCE VALUES LIVE IN game-config.js (loaded here).
+     Edit that file to tune numbers, prices, coins and rewards.
+     The defaults inside this page are only fallbacks.
+   ========================================================== -->
+<script src="game-config.js"></script>
+
+<script>
+/* ============ SETTINGS (tweak here) ============ */
+/* Every balance value lives in game-config.js (loaded just below).
+   These are only fallbacks so the page still runs if that file is missing. */
+const DEFAULTS = {
+  MIN_NUM: 0, MAX_NUM: 50, GRID: 5, CALLS_PER_ROUND: 20, ROUNDS_TOTAL: 3,
+  BASE_CALL_MS: 700, SPEEDS: [1, 2, 4],
+  POINTS_PER_MARK: 5, BINGO_BONUS: 15,
+  START_COINS: 5, POINTS_PER_COIN: 15, BUY_PRICE: 3, MAX_BUY_PER_ROUND: -1,
+  NUM_REWARDS: 3, REWARD_MIN: 2, REWARD_MAX: 6,
+  CARD_MODE: 'new'        // 'new' = fresh card each round | 'same' = one card for the whole game
+};
+const CONFIG = Object.assign({}, DEFAULTS, (typeof GAME_CONFIG === 'object') ? GAME_CONFIG : {});
+const BASE_MS = CONFIG.BASE_CALL_MS;
+const SPEEDS = CONFIG.SPEEDS.slice();
+/* ================================================= */
+
+const FREE = "★";
+let state = freshState();
+
+function freshState(){
+  return {
+    card: [], marks: Array(25).fill(false), pool: [], history: [],
+    calledCount: 0, roundActive: false, speedIdx: 0,
+    totalPoints: 0, roundScores: [], roundStats: [], bingoGiven: false,
+    soundOn: true, timer: null, roundNo: 0, over: false,
+    coins: CONFIG.START_COINS, buysThisRound: 0, rewardOptions: [], rewardTaken: false,
+    coinsEarned: 0, coinsSpent: 0
+  };
+}
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+function log(html){ const d=document.createElement('div'); d.innerHTML=html; $('log').appendChild(d); $('log').scrollTop=$('log').scrollHeight; }
+function randInt(max){ return Math.floor(Math.random()*(max+1)); }
+function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=randInt(i); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+
+/* ---------- audio ---------- */
+let actx = null;
+function beep(freq, ms, type='sine', gain=0.06){
+  if(!state.soundOn) return;
+  try{
+    actx = actx || new (window.AudioContext||window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type=type; o.frequency.value=freq; g.gain.value=gain;
+    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + ms/1000);
+    o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + ms/1000);
+  }catch(e){}
+}
+const fanfare = () => [523,659,784,1046].forEach((f,i)=>setTimeout(()=>beep(f,220,'triangle',0.07), i*110));
+
+/* ---------- card ---------- */
+function cellCount(){ return CONFIG.GRID * CONFIG.GRID; }
+function centerIdx(){ return Math.floor(cellCount()/2); }
+
+function makeCard(){
+  if(CONFIG.CARD_MODE === 'same' && state.card.length) return;   // keep one card for the whole game
+  const nums = shuffle(Array.from({length: CONFIG.MAX_NUM - CONFIG.MIN_NUM + 1}, (_,i)=>i+CONFIG.MIN_NUM))
+                .slice(0, cellCount());
+  state.card = nums.map((n,i)=> i === centerIdx() ? FREE : n);   // the middle cell is always free
+}
+function renderBoard(){
+  const b = $('board'); b.innerHTML='';
+  b.style.gridTemplateColumns = 'repeat(' + CONFIG.GRID + ',1fr)';
+  state.card.forEach((val,i)=>{
+    const c = document.createElement('div');
+    c.className = 'cell';
+    if(val === FREE){ c.classList.add('free','marked'); c.textContent = FREE; }
+    else { c.textContent = val; }
+    c.dataset.idx = i;
+    c.onclick = CONFIG.BUY_DURING_ROUND ? () => buySquare(i) : null;
+    b.appendChild(c);
+  });
+}
+
+/* ---------- scoring ---------- */
+let roundStartTotal = 0;
+function setScores(){ $('total').textContent = state.totalPoints; $('coins').textContent = 'Ὃ0 ' + state.coins; }
+function updateRoundScore(){ $('roundScore').textContent = state.totalPoints - roundStartTotal; }
+
+/* ---------- calling ---------- */
+function startRound(){
+  if(state.roundActive || state.over) return;
+  clearTimeout(state.timer);
+
+  state.roundNo++;
+  roundStartTotal = state.totalPoints;
+  state.card = []; state.marks = Array(cellCount()).fill(false);
+  state.pool = shuffle(Array.from({length: CONFIG.MAX_NUM - CONFIG.MIN_NUM + 1}, (_,i)=>i+CONFIG.MIN_NUM));
+  state.history = []; state.calledCount = 0; state.bingoGiven = false;
+
+  makeCard(); renderBoard(); updatePips(); setScores();
+  $('roundLabel').textContent = 'Round ' + state.roundNo + ' of ' + CONFIG.ROUNDS_TOTAL;
+  $('calledList').innerHTML = '';
+  state.buysThisRound = 0;
+  log('▶ <b style="color:#fff">Round ' + state.roundNo + '</b> started — new card generated. Click any unmarked square mid-round to buy it for 💰' + CONFIG.BUY_PRICE + '.');
+
+  const btn = $('startBtn');
+  btn.textContent = 'Round in progress…'; btn.disabled = true; btn.classList.remove('pulse');
+  $('current').textContent = '–';
+
+  state.roundActive = true;
+  beep(400,120,'sine',0.05);
+  scheduleCall();
+}
+
+function scheduleCall(){ clearTimeout(state.timer); state.timer = setTimeout(callOne, BASE_MS / SPEEDS[state.speedIdx]); }
+
+function callOne(){
+  if(!state.roundActive) return;
+  const n = state.pool.shift();
+  state.calledCount++;
+  showCurrent(n);
+  beep(700 + (n%2)*120, 90, 'triangle', 0.04);
+
+  const idx = state.card.indexOf(n);
+  let freshMark = false;
+  if(idx !== -1 && !state.marks[idx] && state.card[idx] !== FREE){ markCell(idx); state.marks[idx] = true; freshMark = true; }
+
+  if(freshMark){
+    state.totalPoints += CONFIG.POINTS_PER_MARK;
+    log('✔ Marked <b class="hit">' + n + '</b> · +' + CONFIG.POINTS_PER_MARK + ' pts');
+    beep(1046, 150, 'triangle', 0.06);
+  }
+
+  state.history.push({n, hit: idx !== -1});
+  renderHistory();
+  updateRoundScore();
+
+  checkBingo();             // re-check after each call: a fresh mark can complete a line
+
+  if(state.calledCount < CONFIG.CALLS_PER_ROUND) scheduleCall();
+  else finishRound();
+}
+
+function markCell(i){ $('board').children[i].classList.add('marked'); }
+
+/* ---------- buying a square DURING a round (instant payout, current card only) ---------- */
+function buysLeft(){ return CONFIG.MAX_BUY_PER_ROUND < 0 || state.buysThisRound < CONFIG.MAX_BUY_PER_ROUND; }
+
+function buySquare(i){
+  const val = state.card[i];
+  if(!CONFIG.BUY_DURING_ROUND || !state.roundActive || state.over || val === FREE || state.marks[i]) return;
+  if(!buysLeft()){ log('🛒 You already bought your limit of <b class="hit">' + CONFIG.MAX_BUY_PER_ROUND + '</b> squares this round.'); return; }
+  if(state.coins < CONFIG.BUY_PRICE){
+    log('💳 Need <b>' + CONFIG.BUY_PRICE + '</b> coins for square <b class="hit">' + val + '</b> — you have <b>' + state.coins + '</b>.');
+    beep(196, 120, 'square', 0.05);
+    return;
+  }
+
+  const cell = $('board').children[i];
+  state.coins -= CONFIG.BUY_PRICE; state.coinsSpent += CONFIG.BUY_PRICE; state.buysThisRound++;
+  state.marks[i] = true;                                  // counts for bingo lines too
+  cell.classList.add('marked', 'bought');                 // marked on this card only — nothing carries over
+  state.totalPoints += CONFIG.POINTS_PER_MARK;            // paid out immediately
+  log('🛒 Bought <b class="hit">' + val + '</b> · -' + CONFIG.BUY_PRICE + ' coins · +' + CONFIG.POINTS_PER_MARK + ' pts');
+  beep(659, 150, 'triangle', 0.06);
+
+  refreshBuyState(); setScores(); updateRoundScore();
+  checkBingo();                                           // hands over the BINGO bonus right away if a line is now complete
+}
+
+/* Shows which squares can still be bought while a round is live */
+function refreshBuyState(){
+  const b = $('board');
+  const affordable = state.coins >= CONFIG.BUY_PRICE && buysLeft();
+  [...b.children].forEach((c, i)=>{
+    c.classList.remove('buyable', 'notbuy');
+    if(state.card[i] !== FREE && !state.marks[i]){
+      c.title = affordable ? 'Buy for ' + CONFIG.BUY_PRICE + ' coins · instant +' + CONFIG.POINTS_PER_MARK + ' pts' : 'Needs ' + CONFIG.BUY_PRICE + ' coins';
+      c.classList.add(affordable ? 'buyable' : 'notbuy');
+    } else { c.title = ''; }
+  });
+}
+
+function showCurrent(n){ const el = $('current'); el.textContent = n; el.classList.remove('calling'); void el.offsetWidth; el.classList.add('calling'); }
+function renderHistory(){
+  const html = state.history.map(h=>'<span class="cchip'+(h.hit?' hit':'')+'">' + h.n + '</span>').reverse().join('');
+  $('calledList').innerHTML = html;
+}
+
+/* ---------- bingo detection (free center counts as filled) ---------- */
+function isFilled(i){ return state.marks[i] || state.card[i] === FREE; }
+function checkBingo(){
+  if(state.bingoGiven) return;
+  const g = CONFIG.GRID, n = cellCount(), lines = [];
+  for(let r=0;r<g;r++){ const l=[]; for(let c=0;c<g;c++) l.push(r*g+c); lines.push(l); }
+  for(let c=0;c<g;c++){ const l=[]; for(let r=0;r<g;r++) l.push(r*g+c); lines.push(l); }
+  const d1=[], d2=[];
+  for(let i=0;i<n;i+=g+1) d1.push(i);
+  for(let i=g-1;i>0;i-=g-1) d2.push(i);
+  lines.push(d1, d2);
+
+  for(const line of lines){
+    if(line.every(i=>isFilled(i))){
+      state.bingoGiven = true;
+      state.totalPoints += CONFIG.BINGO_BONUS;
+      log('🎉 <b class="bingo">BINGO!</b> +' + CONFIG.BINGO_BONUS + ' bonus pts');
+      updateRoundScore(); fanfare(); confetti(30);
+      document.querySelectorAll('.board .cell.marked').forEach(c=>c.style.filter='drop-shadow(0 0 12px #38f0a4)');
+      return;
+    }
+  }
+}
+
+function finishRound(){
+  state.roundActive = false;
+  clearTimeout(state.timer);
+  const marked = state.marks.filter(Boolean).length;   // the free center is never marked by a call
+  state.roundScores[state.roundNo - 1] = state.totalPoints - roundStartTotal;
+  state.roundStats[state.roundNo - 1]  = { marks: marked, bingo: state.bingoGiven };
+  log('⏹ Round ' + state.roundNo + ' ended — <b class="hit">' + marked + '</b> / 25 cells marked.');
+
+  const btn = $('startBtn');
+  btn.textContent = state.roundNo >= CONFIG.ROUNDS_TOTAL ? 'Show Final Score' : 'Start Round ' + (state.roundNo + 1);
+  btn.disabled = false; btn.classList.remove('pulse');
+
+  if(state.roundNo >= CONFIG.ROUNDS_TOTAL) log('🏁 All <b class="hit">' + CONFIG.ROUNDS_TOTAL + '</b> rounds played — collect your rewards.');
+  openShop();
+}
+
+function onStart(){
+  if($('shop').classList.contains('show')) return;                       // the shop modal owns the screen
+  if(!$('overlay').classList.contains('show') && state.roundNo >= CONFIG.ROUNDS_TOTAL){ showFinal(); return; }
+  startRound();
+}
+/* ---------- round-end economy: points -> coins, rewards, buy squares ---------- */
+function openShop(){
+  $('shop').classList.add('show');
+  state.rewardTaken = false;
+  const pts = Math.max(0, state.totalPoints - roundStartTotal);
+  const gained = Math.floor(pts / CONFIG.POINTS_PER_COIN);
+  if(gained > 0){ state.coins += gained; state.coinsEarned += gained; log('💰 <b class="hit">' + pts + ' pts</b> → <b style="color:var(--gold)">' + gained + '</b> coins'); }
+
+  $('shopTitle').textContent = state.roundNo < CONFIG.ROUNDS_TOTAL ? 'Round ' + state.roundNo + ' complete!' : 'Game over — rewards!';
+  const left = pts % CONFIG.POINTS_PER_COIN;
+  $('convLine').innerHTML = pts > 0
+      ? pts + ' points ÷ ' + CONFIG.POINTS_PER_COIN + ' = <b class="hit">' + gained + '</b> coins' + (left ? ' · leftover ' + left + ' pts do not convert' : '')
+      : 'No points this round';
+
+  newRewards(); renderRewards(); refreshBuyState(); setCoinUI();
+}
+
+/* All three options are coin amounts for now. Add a new case in applyReward() to ship other reward types. */
+function newRewards(){
+  const lo = CONFIG.REWARD_MIN, hi = Math.max(lo, CONFIG.REWARD_MAX);
+  state.rewardOptions = shuffle(Array.from({length: hi - lo + 1}, (_, i)=> ({type:'coins', amount: lo + i})))
+                            .slice(0, CONFIG.NUM_REWARDS);
+}
+
+function applyReward(r){
+  if(state.rewardTaken || r.taken) return;
+  r.taken = true; state.rewardTaken = true;
+  switch(r.type){                                    /* future reward types land here */
+    case 'coins': state.coins += r.amount; state.coinsEarned += r.amount; log('🎁 Reward taken: <b class="hit">+' + r.amount + ' coins</b>'); break;
+    default: log('🎁 Unknown reward type "' + r.type + '"'); break;
+  }
+  beep(880,170,'triangle',0.06); renderRewards(); setCoinUI();
+}
+
+function renderRewards(){
+  const row = $('rewardRow'); row.innerHTML = '';
+  (state.rewardOptions || []).forEach(o=>{
+    const d = document.createElement('div');
+    const taken = !!o.taken, missed = state.rewardTaken && !taken;
+    d.className = 'reward' + (taken ? ' taken' : '') + (missed ? ' missed' : '');
+    /* the amount is always visible, so you can see what the options you passed were worth */
+    d.innerHTML = '<div class="ricon">' + (taken ? '✅' : missed ? '❌' : '🎁') + '</div>'
+                + '<div class="rlab">+' + o.amount + ' 💰</div>'
+                + (taken   ? '<div class="rsub">yours</div>'
+                  : missed ? '<div class="rsub">missed</div>' : '');
+    d.title = taken   ? 'You took +' + o.amount + ' coins'
+              : missed ? 'You passed on +' + o.amount + ' coins'
+              :         'Take +' + o.amount + ' coins';
+    if(state.rewardTaken){ d.classList.add('disabled'); }
+    else { d.onclick = () => applyReward(o); }
+    row.appendChild(d);
+  });
+}
+
+function setCoinUI(){ $('shopCoins').textContent = state.coins; }
+
+function leaveShop(){
+  $('shop').classList.remove('show');
+  if(state.roundNo >= CONFIG.ROUNDS_TOTAL){ showFinal(); return; }
+  startRound();
+}
+
+function showFinal(){ state.over = true; endGame(); }
+
+function rating(pts){
+  if(pts >= 200) return '⭐⭐⭐ Legend of the cards!';
+  if(pts >= 165) return '⭐⭐ Sharp shooter';
+  if(pts >= 125) return '⭐ Nice run — keep it up';
+  if(pts > 0)    return 'A bit of luck went a long way';
+  return 'Barely scored — try again!';
+}
+
+function endGame(){
+  if($('overlay').classList.contains('show')) return;
+  $('finalTotal').textContent = state.totalPoints;
+  $('coinSummary').innerHTML = '💰 Earned: <b class="hit">' + state.coinsEarned + '</b> coins · spent on squares: ' + state.coinsSpent + ' · left over: <b style="color:var(--gold)">' + state.coins + '</b>';
+  $('rating').textContent = rating(state.totalPoints);
+  let rows = '<tr><th>Round</th><th>Marks</th><th>Bingo</th><th>Points</th></tr>';
+  state.roundScores.forEach((pts,i)=>{
+    const s = state.roundStats[i] || { marks: '—', bingo: false };
+    rows += `<tr><td>Round ${i+1}</td><td>${s.marks}</td><td>${s.bingo ? '✔' : '—'}</td><td style="color:var(--green)">+${pts}</td></tr>`;
+  });
+  $('breakdown').innerHTML = rows;
+  $('overlay').classList.add('show');
+  confetti(60); fanfare();
+}
+
+function restart(){
+  $('overlay').classList.remove('show'); $('shop').classList.remove('show');
+  $('startBtn').textContent = 'Start Round';
+  const old = state.soundOn, sp = state.speedIdx;
+  state = freshState(); state.soundOn = old; state.speedIdx = sp;
+  roundStartTotal = 0;
+  $('roundLabel').textContent='Ready'; updatePips(); setScores(); updateRoundScore();
+  $('current').textContent='–'; $('calledList').innerHTML=''; $('log').innerHTML='';
+  makeCard(); renderBoard(); refreshBuyState();   // show a sample card behind the scene
+  log('Game reset. Press <b style="color:#fff">Start Round</b>.');
+}
+
+/* ---------- speed / sound ---------- */
+function cycleSpeed(){
+  state.speedIdx = (state.speedIdx + 1) % SPEEDS.length;
+  $('speedBtn').textContent = '⏩ ' + SPEEDS[state.speedIdx] + 'x';
+  if(state.roundActive){ clearTimeout(state.timer); scheduleCall(); }
+}
+function toggleSound(){
+  state.soundOn = !state.soundOn;
+  $('soundBtn').textContent = state.soundOn ? '🔊' : '🔇';
+}
+
+/* ---------- fx ---------- */
+function confetti(n){
+  const cols=['#38f0a4','#ffc857','#ff5d8f','#1f8cff','#ffffff'];
+  for(let i=0;i<n;i++){
+    const s=document.createElement('div'); s.className='confetti';
+    s.style.left = Math.random()*100 + 'vw';
+    s.style.background = cols[randInt(cols.length-1)];
+    s.style.animationDuration = (1.4 + Math.random()*1.2) + 's';
+    s.style.animationDelay = (Math.random()*0.6) + 's';
+    $('fx').appendChild(s);
+    s.addEventListener('animationend', ()=>s.remove());
+  }
+}
+
+/* ---------- init ---------- */
+function updatePips(){ [...$('pips').children].forEach((p,i)=> p.classList.toggle('on', i < state.roundNo)); }
+makeCard(); renderBoard(); refreshBuyState(); setScores(); updateRoundScore();
+log('Press <b style="color:#fff">Start Round</b> — you begin with <b style="color:var(--gold)">' + state.coins + ' coins</b>. Points convert to coins at round end, where you can pick a reward or buy squares.');
+
+$('startBtn').addEventListener('click', onStart);
+$('speedBtn').addEventListener('click', cycleSpeed);
+$('soundBtn').addEventListener('click', toggleSound);
+</script>
+</body>
+</html>
+
