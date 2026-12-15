@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Dash Runner - 2D Platformer</title>
+<style>
+  html,body{margin:0;padding:0;background:#111;overflow:hidden;font-family:Arial,sans-serif;}
+  #wrap{display:flex;justify-content:center;align-items:center;height:100vh;}
+  canvas{background:#1a1a2e;border:2px solid #444;box-shadow:0 0 30px rgba(0,0,0,.8);}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="960" height="540"></canvas></div>
+
+<!-- ALL game numbers live in game-config.js — edit that file, then refresh -->
+<script src="game-config.js"></script>
+<script>
+if (typeof CONFIG === 'undefined') {
+  document.body.innerHTML = '<h2 style="color:#f55;font-family:Arial">Could not load game-config.js — make sure it is in the same folder as platformer.html</h2>';
+  throw new Error('CONFIG missing');
+}
+
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+cvs.width = CONFIG.canvasWidth;
+cvs.height = CONFIG.canvasHeight;
+const W = cvs.width, H = cvs.height;
+
+// ---------- Constants (pulled from game-config.js) ----------
+const GRAVITY = CONFIG.gravity;
+const MOVE_SPEED = CONFIG.moveSpeed;
+const JUMP_POWER = CONFIG.jumpPower;
+const MAX_FALL_SPEED = CONFIG.maxFallSpeed || 15;
+const DASH_SPEED = CONFIG.dashSpeed;
+const DASH_DURATION = CONFIG.dashDuration;   // frames
+const DASH_COOLDOWN = CONFIG.dashCooldown;   // frames
+const MAX_HEARTS = CONFIG.maxHearts;
+const TIME_LIMIT = CONFIG.timeLimit;         // seconds
+const INVULN_FRAMES = CONFIG.invulnFrames || 90;
+
+// ---------- Input ----------
+const keys = {};
+let dashPressed = false, jumpPressed = false;
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (!keys[k]) {
+    if (k === 'w' || k === ' ') jumpPressed = true;
+    if (k === 'shift') dashPressed = true;
+  }
+  keys[k] = true;
+  if([' ','arrowup','arrowdown'].includes(k)) e.preventDefault();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+// ---------- Level Data (from game-config.js) ----------
+const platforms = CONFIG.platforms;
+
+const VOID_Y = CONFIG.voidY;      // falling below this void line = lose heart
+const LEVEL_END = CONFIG.levelEnd;
+
+function makeEnemy(x, y, minPatrol, maxPatrol, speed){
+  return {x, y, w:CONFIG.enemySize.w, h:CONFIG.enemySize.h, vx:speed, minPatrol, maxPatrol, alive:true, hitFlash:0};
+}
+const enemies = CONFIG.enemies.map(s => makeEnemy(s.x, s.y, s.minPatrol, s.maxPatrol, s.speed));
+
+const goal = CONFIG.goal;
+
+const checkpoints = CONFIG.checkpoints;
+
+// ---------- Game State ----------
+let player, camX, hearts, timeLeft, gameState, lastCheckpoint, tick;
+let particles = [];
+let shakeT = 0;
+
+function resetGame(){
+  player = {x:checkpoints[0].x, y:checkpoints[0].y, w:CONFIG.player.w, h:CONFIG.player.h,
+            vx:0, vy:0, onGround:false, facing:1, dashing:0, dashCD:0, invuln:0};
+  camX = 0; hearts = MAX_HEARTS; timeLeft = TIME_LIMIT; tick = 0;
+  gameState = 'playing';
+  lastCheckpoint = 0;
+  particles = [];
+  enemies.forEach(e => { e.alive = true; e.hitFlash = 0; });
+}
+
+function spawnParticles(x, y, color, n){
+  for (let i=0;i<n;i++){
+    particles.push({x, y, vx:(Math.random()-0.5)*6, vy:(Math.random()-0.9)*5,
+                    life:20+Math.random()*15, color});
+  }
+}
+
+// ---------- Physics helpers ----------
+function rectsOverlap(a,b){
+  return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+}
+
+function collidePlatforms(p){
+  p.onGround = false;
+  for (const pl of platforms){
+    if (!rectsOverlap(p, pl)) continue;
+    const prevBottom = p.y + p.h - p.vy;
+    if (p.vy >= 0 && prevBottom <= pl.y + 6){
+      p.y = pl.y - p.h; p.vy = 0; p.onGround = true;
+    } else if (p.vx > 0 && !p.dashing){
+      p.x = pl.x - p.w; p.vx = 0;
+    } else if (p.vx < 0 && !p.dashing){
+      p.x = pl.x + pl.w; p.vx = 0;
+    } else {
+      const overlapTop = (p.y + p.h) - pl.y;
+      if (overlapTop > 0 && overlapTop < p.h/2){ p.y = pl.y - p.h; p.vy=0; p.onGround=true; p.dashing=0; }
+      else { p.dashing = 0; } // hit a wall mid-dash: cancel dash
+    }
+  }
+}
+
+// ---------- Update ----------
+function update(){
+  tick++;
+  if (gameState !== 'playing') {
+    if (keys['r']) resetGame();
+    return;
+  }
+
+  // Timer
+  if (tick % 60 === 0){
+    timeLeft--;
+    if (timeLeft <= 0){ timeLeft = 0; gameState = 'lose_time'; }
+  }
+
+  const p = player;
+  p.invuln = Math.max(0, p.invuln - 1);
+  p.dashCD = Math.max(0, p.dashCD - 1);
+
+  // Dash input
+  if (dashPressed && p.dashCD === 0 && p.dashing === 0){
+    p.dashing = DASH_DURATION;
+    p.dashCD = DASH_COOLDOWN;
+    p.vy = 0;
+    spawnParticles(p.x + p.w/2, p.y + p.h/2, '#7df9ff', 10);
+  }
+  dashPressed = false;
+
+  // Movement
+  if (p.dashing > 0){
+    p.vx = DASH_SPEED * p.facing;
+    p.vy = 0;
+    p.dashing--;
+  } else {
+    let move = 0;
+    if (keys['a']) move -= 1;
+    if (keys['d']) move += 1;
+    if (move !== 0) p.facing = move;
+    p.vx = move * MOVE_SPEED;
+
+    // Jump
+    if (jumpPressed && p.onGround){
+      p.vy = JUMP_POWER;
+      p.onGround = false;
+      spawnParticles(p.x + p.w/2, p.y + p.h, '#aaaaaa', 6);
+    }
+    p.vy += GRAVITY;
+    if (p.vy > MAX_FALL_SPEED) p.vy = MAX_FALL_SPEED;
+  }
+  jumpPressed = false;
+
+  // Move & collide
+  p.x += p.vx;
+  p.y += p.vy;
+  collidePlatforms(p);
+  if (p.x < 0) p.x = 0;
+
+  // Checkpoints
+  for (let i = checkpoints.length - 1; i >= 0; i--){
+    if (p.x > checkpoints[i].x + 20 && i > lastCheckpoint){ lastCheckpoint = i; }
+  }
+
+  // Void fall -> lose a heart, respawn at checkpoint
+  if (p.y > VOID_Y){
+    hearts--;
+    shakeT = 15;
+    spawnParticles(p.x + p.w/2, H - 10, '#ff4466', 20);
+    if (hearts <= 0){ gameState = 'lose_void'; return; }
+    const cp = checkpoints[lastCheckpoint];
+    p.x = cp.x; p.y = cp.y; p.vx = 0; p.vy = 0; p.invuln = INVULN_FRAMES; p.dashing = 0;
+  }
+
+  // Enemies
+  for (const e of enemies){
+    if (!e.alive) continue;
+    e.hitFlash = Math.max(0, e.hitFlash - 1);
+    e.x += e.vx;
+    if (e.x < e.minPatrol){ e.x = e.minPatrol; e.vx *= -1; }
+    if (e.x + e.w > e.maxPatrol){ e.x = e.maxPatrol - e.w; e.vx *= -1; }
+
+    const eb = {x:e.x, y:e.y, w:e.w, h:e.h};
+    if (!rectsOverlap(p, eb)) continue;
+
+    if (p.dashing > 0){
+      // Dash kills enemy!
+      e.alive = false;
+      spawnParticles(e.x + e.w/2, e.y + e.h/2, '#ffaa33', 18);
+      shakeT = 8;
+    } else if (p.invuln === 0){
+      // Take damage
+      hearts--;
+      p.invuln = INVULN_FRAMES;
+      shakeT = 15;
+      spawnParticles(p.x + p.w/2, p.y + p.h/2, '#ff4466', 14);
+      p.vx = (p.x < e.x ? -1 : 1) * 8;
+      p.vy = -7;
+      p.dashing = 0;
+      if (hearts <= 0){ gameState = 'lose_hearts'; return; }
+    }
+  }
+
+  // Goal check
+  const gb = {x:goal.x - 8, y:goal.y, w:goal.w + 16, h:goal.h};
+  if (rectsOverlap(p, gb)){
+    gameState = 'win';
+    spawnParticles(goal.x, goal.y, '#ffee55', 40);
+  }
+
+  // Particles
+  particles = particles.filter(pt => {
+    pt.x += pt.vx; pt.y += pt.vy; pt.vy += 0.25; pt.life--;
+    return pt.life > 0;
+  });
+
+  shakeT = Math.max(0, shakeT - 1);
+
+  // Camera follow
+  const target = p.x - W * 0.38;
+  camX += (Math.max(0, Math.min(target, LEVEL_END - W)) - camX) * 0.12;
+}
+
+// ---------- Draw ----------
+function drawHeart(x, y, full){
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.moveTo(14, 6);
+  ctx.bezierCurveTo(14, 2, 9, 0, 7, 3);
+  ctx.bezierCurveTo(5, 0, 0, 2, 0, 6);
+  ctx.bezierCurveTo(0, 11, 7, 15, 14, 20);
+  ctx.bezierCurveTo(21, 15, 28, 11, 28, 6);
+  ctx.bezierCurveTo(28, 2, 23, 0, 21, 3);
+  ctx.bezierCurveTo(19, 0, 14, 2, 14, 6);
+  ctx.closePath();
+  ctx.fillStyle = full ? '#ff3355' : 'rgba(255,255,255,0.15)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.4)'; ctx.stroke();
+  ctx.restore();
+}
+
+function draw(){
+  ctx.save();
+  if (shakeT > 0){
+    ctx.translate((Math.random()-0.5)*shakeT, (Math.random()-0.5)*shakeT);
+  }
+
+  // Background
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#2b2b4a');
+  g.addColorStop(0.75, '#16162e');
+  g.addColorStop(1, '#050510');
+  ctx.fillStyle = g;
+  ctx.fillRect(-10, -10, W+20, H+20);
+
+  // Parallax stars
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  for (let i=0;i<60;i++){
+    const sx = ((i*173 - camX*0.3) % (W+40) + W+40) % (W+40) - 20;
+    const sy = (i*97) % (H-80);
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+
+  ctx.save();
+  ctx.translate(-camX, 0);
+
+  // Platforms
+  for (const pl of platforms){
+    if (pl.x + pl.w < camX - 40 || pl.x > camX + W + 40) continue;
+    if (pl.type === 'ground'){
+      ctx.fillStyle = '#5a4632';
+      ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+      ctx.fillStyle = '#4caf50';
+      ctx.fillRect(pl.x, pl.y, pl.w, 8);
+    } else {
+      const glow = ctx.createLinearGradient(0, pl.y+pl.h, 0, pl.y+pl.h+30);
+      glow.addColorStop(0,'rgba(120,200,255,0.25)');
+      glow.addColorStop(1,'rgba(120,200,255,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(pl.x-4, pl.y+pl.h, pl.w+8, 30);
+      ctx.fillStyle = '#3a6ea5';
+      ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+      ctx.fillStyle = '#7db4e6';
+      ctx.fillRect(pl.x, pl.y, pl.w, 6);
+    }
+  }
+
+  // Goal post with pulsing highlight
+  const pulse = 0.5 + 0.5*Math.sin(tick*0.1);
+  const halo = ctx.createRadialGradient(goal.x+8, goal.y+20, 5, goal.x+8, goal.y+20, 70+pulse*20);
+  halo.addColorStop(0, 'rgba(255,238,85,0.45)');
+  halo.addColorStop(1, 'rgba(255,238,85,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(goal.x+8, goal.y+20, 70+pulse*20, 0, Math.PI*2);
+  ctx.fill();
+  // post
+  ctx.fillStyle = '#c9a227';
+  ctx.fillRect(goal.x, goal.y, goal.w, goal.h);
+  // flag
+  ctx.fillStyle = 'rgb(255,'+(180+60*pulse|0)+',40)';
+  ctx.beginPath();
+  ctx.moveTo(goal.x+goal.w, goal.y+4);
+  ctx.lineTo(goal.x+goal.w+42, goal.y+16+Math.sin(tick*0.15)*3);
+  ctx.lineTo(goal.x+goal.w, goal.y+30);
+  ctx.closePath();
+  ctx.fill();
+  // bouncing arrow above the post
+  const ay = goal.y - 40 + Math.sin(tick*0.12)*6;
+  ctx.fillStyle = '#ffee55';
+  ctx.beginPath();
+  ctx.moveTo(goal.x+8, ay+22);
+  ctx.lineTo(goal.x-6, ay);
+  ctx.lineTo(goal.x+22, ay);
+  ctx.closePath();
+  ctx.fill();
+
+  // Enemies
+  for (const e of enemies){
+    if (!e.alive) continue;
+    const bob = Math.sin(tick*0.15 + e.minPatrol)*2;
+    ctx.fillStyle = e.hitFlash>0 ? '#fff' : '#d84a6b';
+    ctx.fillRect(e.x, e.y+bob, e.w, e.h-bob);
+    // spikes
+    ctx.fillStyle = '#8f2740';
+    for (let i=0;i<3;i++){
+      ctx.beginPath();
+      ctx.moveTo(e.x+4+i*11, e.y+bob);
+      ctx.lineTo(e.x+9+i*11, e.y-7+bob);
+      ctx.lineTo(e.x+14+i*11, e.y+bob);
+      ctx.closePath(); ctx.fill();
+    }
+    // eyes
+    const eyeDx = e.vx > 0 ? 3 : -3;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(e.x+8+eyeDx, e.y+12+bob, 6, 6);
+    ctx.fillRect(e.x+20+eyeDx, e.y+12+bob, 6, 6);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(e.x+10+eyeDx+(e.vx>0?2:0), e.y+14+bob, 3, 3);
+    ctx.fillRect(e.x+22+eyeDx+(e.vx>0?2:0), e.y+14+bob, 3, 3);
+  }
+
+  // Player
+  const p = player;
+  const blink = p.invuln > 0 && Math.floor(tick/5)%2===0;
+  if (!blink){
+    if (p.dashing > 0){
+      for (let i=1;i<=3;i++){
+        ctx.fillStyle = 'rgba(125,249,255,'+(0.3-i*0.08)+')';
+        ctx.fillRect(p.x - p.facing*i*10, p.y, p.w, p.h);
+      }
+    }
+    ctx.fillStyle = p.dashing>0 ? '#7df9ff' : '#4fc3f7';
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.fillStyle = p.dashing>0 ? '#ffffff' : '#2d8bc9';
+    ctx.fillRect(p.x, p.y, p.w, 10);
+    const ex = p.facing > 0 ? p.x+16 : p.x+4;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(ex, p.y+14, 8, 8);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(p.facing>0?ex+3:ex+2, p.y+16, 4, 4);
+  }
+
+  // Particles
+  for (const pt of particles){
+    ctx.globalAlpha = Math.min(1, pt.life/15);
+    ctx.fillStyle = pt.color;
+    ctx.fillRect(pt.x-2, pt.y-2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.restore(); // end camera space
+
+  // Off-screen goal direction hint
+  const goalScreenX = goal.x - camX;
+  if (goalScreenX > W){
+    ctx.fillStyle = 'rgba(255,238,85,0.9)';
+    ctx.beginPath();
+    ctx.moveTo(W-14, H/2);
+    ctx.lineTo(W-44, H/2-16);
+    ctx.lineTo(W-44, H/2+16);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = 'bold 13px Arial';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillText('GOAL', W-50, H/2+5);
+  }
+
+  // ---- HUD ----
+  for (let i=0;i<MAX_HEARTS;i++) drawHeart(18 + i*36, 16, i < hearts);
+
+  const low = timeLeft <= 15;
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 26px Arial';
+  ctx.fillStyle = low ? (Math.floor(tick/15)%2===0 ? '#ff4455' : '#ffaa99') : '#ffffff';
+  const mm = Math.floor(timeLeft/60), ss = String(timeLeft%60).padStart(2,'0');
+  ctx.fillText(mm + ':' + ss, W/2, 38);
+
+  // "DASH TO KILL ENEMY" message — pulses until the first enemy is defeated
+  const firstAlive = enemies.find(e => e.alive);
+  if (gameState === 'playing' && firstAlive && player.x > 750 && player.x < firstAlive.x + 250){
+    const a = 0.55 + 0.45*Math.sin(tick*0.12);
+    ctx.font = 'bold 24px Arial';
+    ctx.fillStyle = 'rgba(255,238,85,' + a + ')';
+    ctx.fillText('DASH TO KILL ENEMY!', W/2, 76);
+    ctx.font = 'bold 15px Arial';
+    ctx.fillStyle = 'rgba(125,249,255,' + a + ')';
+    ctx.fillText('press SHIFT', W/2, 98);
+  }
+
+  // Dash cooldown bar
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  ctx.fillRect(W-140, 20, 120, 10);
+  const dashFill = 1 - p.dashCD/DASH_COOLDOWN;
+  ctx.fillStyle = dashFill >= 1 ? '#7df9ff' : '#3d7f8a';
+  ctx.fillRect(W-140, 20, Math.max(0,120*dashFill), 10);
+  ctx.font = '11px Arial';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.fillText('DASH [SHIFT]', W-20, 46);
+
+  // ---- Overlay screens ----
+  if (gameState !== 'playing'){
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillRect(0,0,W,H);
+    ctx.textAlign = 'center';
+    let title, sub;
+    if (gameState === 'win'){
+      title = 'YOU WIN!'; sub = 'Time remaining: ' + mm + ':' + ss;
+      ctx.fillStyle = '#ffee55';
+    } else {
+      title = 'GAME OVER';
+      sub = gameState === 'lose_time' ? 'You ran out of time!'
+          : gameState === 'lose_void' ? 'You fell into the void too many times!'
+          : 'You were defeated!';
+      ctx.fillStyle = '#ff4455';
+    }
+    ctx.font = 'bold 52px Arial';
+    ctx.fillText(title, W/2, H/2 - 20);
+    ctx.font = '22px Arial';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(sub, W/2, H/2 + 24);
+    ctx.font = '18px Arial';
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.5+0.5*Math.sin(tick*0.08)) + ')';
+    ctx.fillText('Press R to restart', W/2, H/2 + 64);
+  }
+
+  // Controls hint at start
+  if (tick < 300 && gameState === 'playing'){
+    ctx.textAlign = 'center';
+    ctx.font = '14px Arial';
+    ctx.fillStyle = 'rgba(255,255,255,' + Math.max(0,(300-tick)/60) + ')';
+    ctx.fillText('A/D move - W/Space jump - SHIFT dash into enemies to defeat them', W/2, H-18);
+  }
+
+  ctx.restore();
+}
+
+// ---------- Main loop (fixed timestep) ----------
+let last = performance.now(), acc = 0;
+const STEP = 1000/60;
+function loop(now){
+  acc += now - last; last = now;
+  if (acc > 200) acc = 200;
+  while (acc >= STEP){ update(); acc -= STEP; }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+resetGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
