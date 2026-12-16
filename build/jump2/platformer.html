@@ -19,6 +19,7 @@
 <body>
 <div id="wrap"><canvas id="game"></canvas></div>
 <script src="game-config.js"></script>
+<script src="game-text.js"></script>
 <script>
 "use strict";
 const CFG = (typeof CONFIG !== "undefined") ? CONFIG : {};
@@ -47,6 +48,19 @@ const MAX_FALL    = CFG.maxFallSpeed || 15;
 const DASH_SPEED  = CFG.dashSpeed || 13;
 const DASH_DUR    = CFG.dashDuration || 10;
 const DASH_CD     = CFG.dashCooldown || 50;
+// Dash meter that follows the player — tunable in game-config.js
+const DM_CFG = CFG.dashMeter || {};
+const DM_OFF   = (DM_CFG.offsetY != null) ? DM_CFG.offsetY : 28;
+const DM_W     = (DM_CFG.width != null) ? DM_CFG.width : 64;
+const DM_H     = (DM_CFG.height != null) ? DM_CFG.height : 8;
+const DM_FRAME = DM_CFG.frame || "#6b4a2f";
+const DM_BG    = DM_CFG.bg || "#221a2c";
+const DM_FILL  = DM_CFG.fill || "#3d7f8a";
+// Super dash (launched by killing an enemy with a dash) — tunable in game-config.js
+const SD_SPEED  = (CFG.superDash && CFG.superDash.speed) || 26;
+const SD_DUR    = (CFG.superDash && CFG.superDash.duration) || 18;
+const SD_INVULN = (CFG.superDash && CFG.superDash.invuln != null) ? CFG.superDash.invuln : 30;
+const SD_ALLOW_JUMP = (CFG.superDash && CFG.superDash.allowJump != null) ? CFG.superDash.allowJump : true;
 const MAX_HEARTS  = (CFG.maxHearts != null) ? CFG.maxHearts : 3;
 const TIME_LIMIT  = CFG.timeLimit || 90;
 const IFRAMES     = CFG.invulnFrames || 90;
@@ -54,7 +68,38 @@ const PW = (CFG.player && CFG.player.w) || 28;
 const PH = (CFG.player && CFG.player.h) || 40;
 const EW = (CFG.enemySize && CFG.enemySize.w) || 36;
 const EH = (CFG.enemySize && CFG.enemySize.h) || 36;
+const ENEMY_ART_H = 36; // fixed height of the goblin sprite art (hitbox can be taller via config)
 const GOAL = CFG.goal || { x: 3330, y: 330, w: 16, h: 90 };
+// Star rating (game-config.js -> starRating)
+const STAR_TIME = (CFG.starRating && CFG.starRating.timeSeconds != null) ? CFG.starRating.timeSeconds : 45;
+const STAR_POS  = (CFG.starRating && CFG.starRating.collectStar) || { x: 3190, y: 215 };
+// Hint sign standing before the first goblin (range tunable in game-config.js; text in game-text.js)
+const SIGN = CFG.sign || { x: 1150, y: 330, range: 180 };
+
+// ================= game text (editable in game-text.js) =================
+const TEXT_DEFAULTS = {
+  titleGame: "DASH QUEST",
+  titleTagline: "A medieval dash-and-slash quest",
+  titleControls: "A / D  move        W or SPACE  jump        SHIFT  dash",
+  titleHint1: "Dash into goblins to slay them.",
+  titleHint2: "Reach the golden gate before the hourglass runs out!",
+  titleStart: "- Press any key to begin -",
+  titleSoundHint: "M toggles sound",
+  winTitle: "VICTORY!",
+  winTimePrefix: "Time remaining:  ",
+  loseTitle: "GAME OVER",
+  loseReasonTime: "You ran out of time!",
+  loseReasonVoid: "The void claimed you!",
+  loseReasonDefeat: "You were defeated!",
+  playAgain: "- Press R to ride again -",
+  superDashFlash: "SUPER DASH!",
+  signHint: "dash toward enemy for super dash",
+  soundOn: "SOUND ON (M)",
+  soundMuted: "MUTED (M)",
+  soundPrompt: "press any key: sound on",
+};
+const TEXT = Object.assign({}, TEXT_DEFAULTS,
+  (typeof GAME_TEXT !== "undefined" && GAME_TEXT) ? GAME_TEXT : {});
 const CHECKPOINTS = CFG.checkpoints || [{ x: 60, y: 410 }];
 const PLATFORMS = (CFG.platforms || []).slice();
 if (PLATFORMS.length === 0) {
@@ -346,17 +391,20 @@ function sfxLose() {
 // ================= GAME STATE & LOGIC (Part 2) =================
 let gameState = "title";   // title | playing | win | lose
 let loseReason = "";       // lose_time | lose_hearts | lose_void
+let heartsLost = 0;        // hearts lost this run (star 2: must be 0)
+let bonusStarGot = false;  // bonus star collected (star 3)
+let winStars = { time: false, noHit: false, bonus: false }; // set when the level is won
 let camX = 0;
 let timeLeft = TIME_LIMIT;
 let lastWhole = TIME_LIMIT;
 let hearts = MAX_HEARTS;
 let lastCheckpoint = 0;
 let shakeT = 0;
-let msgTimer = 0;          // "DASH TO KILL ENEMY" banner timer (frames)
+let superFlash = 0;        // "SUPER DASH!" flash timer (frames)
 let debugOn = false;       // press 0 to toggle hitbox/debug view
 
 const player = { x: 0, y: 0, w: PW, h: PH, vx: 0, vy: 0, facing: 1, onGround: false,
-                 dashing: 0, dashCD: 0, invuln: 0 };
+                 dashing: 0, dashCD: 0, invuln: 0, superDash: 0 };
 let enemies = [];
 let particles = [];
 
@@ -375,25 +423,33 @@ function resetGame() {
   const cp = CHECKPOINTS[0];
   player.x = cp.x; player.y = cp.y;
   player.vx = 0; player.vy = 0; player.facing = 1;
-  player.onGround = false; player.dashing = 0; player.dashCD = 0; player.invuln = 0;
+  player.onGround = false; player.dashing = 0; player.dashCD = 0; player.invuln = 0; player.superDash = 0;
+  superFlash = 0;
   hearts = MAX_HEARTS;
   timeLeft = TIME_LIMIT;
   lastWhole = TIME_LIMIT;
   lastCheckpoint = 0;
   shakeT = 0;
-  msgTimer = 360; // show the dash hint for the first 6 seconds
   camX = 0;
   particles = [];
+  heartsLost = 0;
+  bonusStarGot = false;
+  winStars = { time: false, noHit: false, bonus: false };
   enemies = ENEMY_DEFS.map(function (e) {
-    return { x: e.x, y: e.y, w: EW, h: EH, vx: e.speed || 1.5,
-             minPatrol: e.minPatrol, maxPatrol: e.maxPatrol, alive: true, hitFlash: 0 };
+    return { x: e.x, y: e.y, w: EW, h: EH, vy: e.speed || 1.5,
+             minY: e.minY, maxY: e.maxY, alive: true, hitFlash: 0 };
   });
 }
 
-function loseGame(reason) { gameState = "lose"; loseReason = reason; sfxLose(); }
+function loseGame(reason) {
+  gameState = "lose"; loseReason = reason;
+  shakeT = 0; superFlash = 0;   // stop the death shake — it would otherwise freeze on the lose screen
+  sfxLose();
+}
 
 function hurtPlayer(fromX) {
   hearts--;
+  heartsLost++;   // star 2 tracks ANY heart loss, damage included
   player.invuln = IFRAMES;
   shakeT = 15;
   sfxHurt();
@@ -401,6 +457,7 @@ function hurtPlayer(fromX) {
   player.vx = (player.x < fromX ? -1 : 1) * 8;
   player.vy = -7;
   player.dashing = 0;
+  player.superDash = 0;   // getting hit cancels the launch
   if (hearts <= 0) loseGame("lose_hearts");
 }
 
@@ -409,6 +466,16 @@ function collidePlatforms(p) {
   p.onGround = false;
   for (const pl of PLATFORMS) {
     if (!rectsOverlap(p, pl)) continue;
+    // Super dash ledge grace: if the launch carries you into a platform's top
+    // edge (within one player height below the surface), snap onto it instead
+    // of slamming into the wall. Deep hits still cancel the dash.
+    if (p.superDash > 0) {
+      const lip = (p.y + p.h) - pl.y;
+      if (lip > 0 && lip < p.h) {
+        p.y = pl.y - p.h; p.vy = 0; p.onGround = true;
+        continue;
+      }
+    }
     const prevBottom = p.y + p.h - p.vy;
     if (p.vy >= 0 && prevBottom <= pl.y + 6) {
       p.y = pl.y - p.h; p.vy = 0; p.onGround = true;
@@ -419,7 +486,7 @@ function collidePlatforms(p) {
     } else {
       const overlapTop = (p.y + p.h) - pl.y;
       if (overlapTop > 0 && overlapTop < p.h / 2) { p.y = pl.y - p.h; p.vy = 0; p.onGround = true; p.dashing = 0; }
-      else { p.dashing = 0; } // hit a wall mid-dash: cancel dash
+      else { p.dashing = 0; p.superDash = 0; } // hit a wall mid-dash: cancel dash
     }
   }
 }
@@ -455,13 +522,13 @@ function update() {
   }
   if (timeLeft <= 0) { timeLeft = 0; loseGame("lose_time"); return; }
 
-  msgTimer = Math.max(0, msgTimer - 1);
+  superFlash = Math.max(0, superFlash - 1);
   const p = player;
   p.invuln = Math.max(0, p.invuln - 1);
   p.dashCD = Math.max(0, p.dashCD - 1);
 
   // Dash input
-  if (dashPressed && p.dashCD === 0 && p.dashing === 0) {
+  if (dashPressed && p.dashCD === 0 && p.dashing === 0 && p.superDash === 0) {
     p.dashing = DASH_DUR;
     p.dashCD = DASH_CD;
     p.vy = 0;
@@ -471,7 +538,22 @@ function update() {
   dashPressed = false;
 
   // Movement
-  if (p.dashing > 0) {
+  if (p.superDash > 0) {
+    // SUPER DASH: huge horizontal launch — no gravity, no steering input.
+    // Ends when the timer runs out (or on wall hit / getting hurt / void).
+    if (jumpPressed && SD_ALLOW_JUMP) {
+      // Air jump: hard-cancel the launch into a normal jump (gravity resumes)
+      p.superDash = 0;
+      p.vy = JUMP_POWER;
+    } else {
+      p.vx = SD_SPEED * p.facing;
+      p.vy = 0;
+      p.superDash--;
+    }
+    if (tick % 2 === 0) {
+      spawnParticles(p.x + PW / 2 - p.facing * 12, p.y + PH / 2, "#ffd75e", 3);
+    }
+  } else if (p.dashing > 0) {
     p.vx = DASH_SPEED * p.facing;
     p.vy = 0;
     p.dashing--;
@@ -508,34 +590,53 @@ function update() {
   // Void fall -> lose a heart, respawn at checkpoint
   if (p.y > VOID_Y) {
     hearts--;
+    heartsLost++;   // void fall counts as heart loss too -> forfeits star 2
     shakeT = 15;
     sfxHurt();
     spawnParticles(p.x + PW / 2, H - 10, "#ff4466", 20);
     if (hearts <= 0) { loseGame("lose_void"); return; }
     const cp = CHECKPOINTS[lastCheckpoint];
-    p.x = cp.x; p.y = cp.y; p.vx = 0; p.vy = 0; p.invuln = IFRAMES; p.dashing = 0;
+    p.x = cp.x; p.y = cp.y; p.vx = 0; p.vy = 0; p.invuln = IFRAMES; p.dashing = 0; p.superDash = 0;
   }
 
   // Enemies
   for (const e of enemies) {
     if (!e.alive) continue;
     e.hitFlash = Math.max(0, e.hitFlash - 1);
-    e.x += e.vx;
-    if (e.x < e.minPatrol) { e.x = e.minPatrol; e.vx *= -1; }
-    if (e.x + e.w > e.maxPatrol) { e.x = e.maxPatrol - e.w; e.vx *= -1; }
+    e.y += e.vy;
+    if (e.y < e.minY) { e.y = e.minY; e.vy = Math.abs(e.vy); }
+    if (e.y > e.maxY) { e.y = e.maxY; e.vy = -Math.abs(e.vy); }
 
-    const eb = { x: e.x, y: e.y, w: e.w, h: e.h };
+    // Hitbox is centered on the sprite (sprite art is a fixed 36px tall, drawn at e.y).
+    // A taller hitbox (e.g. h: 72 in game-config.js) grows equally above and below the sprite.
+    const eb = { x: e.x, y: e.y + ENEMY_ART_H / 2 - e.h / 2, w: e.w, h: e.h };
     if (!rectsOverlap(p, eb)) continue;
 
     if (p.dashing > 0) {
-      // Dash kills enemy!
+      // Dash kills enemy — and launches a SUPER DASH across the gap!
       e.alive = false;
       sfxKill();
-      spawnParticles(e.x + e.w / 2, e.y + e.h / 2, "#ffaa33", 18);
-      shakeT = 8;
+      spawnParticles(e.x + e.w / 2, e.y + ENEMY_ART_H / 2, "#ffaa33", 18);
+      p.superDash = SD_DUR;                 // begin the launch (all values from game-config.js)
+      p.dashing = 0;                        // the normal dash ends as the launch begins
+      p.invuln = Math.max(p.invuln, SD_INVULN); // brief invulnerability during the launch
+      spawnParticles(e.x + e.w / 2, e.y + ENEMY_ART_H / 2, "#ffd75e", 26);
+      shakeT = 12;
+      superFlash = 45;
     } else if (p.invuln === 0) {
       hurtPlayer(e.x + e.w / 2);
       if (gameState !== "playing") return;
+    }
+  }
+
+  // Bonus star pickup (star 3) — floats in the world, drawn in the render pass
+  if (!bonusStarGot) {
+    const sb = { x: STAR_POS.x - 16, y: STAR_POS.y - 16, w: 32, h: 32 };
+    if (rectsOverlap(p, sb)) {
+      bonusStarGot = true;
+      sfxCheckpoint();
+      spawnParticles(STAR_POS.x, STAR_POS.y, "#ffe066", 26);
+      spawnParticles(STAR_POS.x, STAR_POS.y, "#fff8c0", 14);
     }
   }
 
@@ -543,8 +644,17 @@ function update() {
   const gb = { x: GOAL.x - 8, y: GOAL.y, w: GOAL.w + 16, h: GOAL.h };
   if (rectsOverlap(p, gb)) {
     gameState = "win";
+    shakeT = 0; superFlash = 0;   // stop any shake on the win screen too
     sfxWin();
     spawnParticles(GOAL.x + GOAL.w / 2, GOAL.y + 20, "#ffee55", 40);
+    // Evaluate the star rating at the moment of victory:
+    //  star 1 — finish within STAR_TIME seconds, star 2 — zero hearts lost,
+    //  star 3 — bonus star collected
+    winStars = {
+      time:  (TIME_LIMIT - timeLeft) <= STAR_TIME,
+      noHit: heartsLost === 0,
+      bonus: bonusStarGot,
+    };
   }
 
   updateParticles();
@@ -949,12 +1059,12 @@ function drawEnemies() {
   for (const e of enemies) {
     if (!e.alive) continue;
     if (e.x + e.w < camX - 60 || e.x > camX + W + 60) continue;
-    const bob = Math.sin(tick * 0.15 + e.minPatrol) * 2;
-    const dir = e.vx >= 0 ? 1 : -1;
+    const bob = Math.sin(tick * 0.15 + e.minY) * 2;
+    const dir = e.vy >= 0 ? 1 : -1;
     const cx = e.x + EW / 2;
     const by = e.y + bob;
 
-    drawShadow(cx, e.y + EH + 3, EW * 0.42, 4);
+    drawShadow(cx, e.y + ENEMY_ART_H + 3, EW * 0.42, 4);  // shadow stays at the sprite's feet, not the hitbox
 
     ctx.save();
     ctx.translate(cx, by);
@@ -1025,12 +1135,62 @@ function drawEnemies() {
     ctx.closePath(); ctx.fill();
 
     // shuffling feet
-    const step = Math.sin(tick * 0.3 + e.minPatrol);
+    const step = Math.sin(tick * 0.3 + e.minY);
     ctx.fillStyle = skinD;
     ctx.fillRect(-10, 30 - Math.max(0, step) * 3, 8, 5);
     ctx.fillRect(3, 30 - Math.max(0, -step) * 3, 8, 5);
 
     ctx.restore();
+  }
+}
+
+function drawSign() {
+  if (!SIGN) return;
+  if (SIGN.x + 100 < camX || SIGN.x - 100 > camX + W) return;
+  const gy = SIGN.y;   // platform top the post stands on
+
+  // wooden post
+  ctx.fillStyle = "#5a4326";
+  ctx.fillRect(SIGN.x - 4, gy - 54, 8, 54);
+  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  ctx.fillRect(SIGN.x + 1, gy - 54, 3, 54);
+
+  // signboard with dark border
+  const bw = 66, bh = 36;
+  const bx = SIGN.x - bw / 2, by = gy - 54 - bh + 8;
+  const bg = ctx.createLinearGradient(0, by, 0, by + bh);
+  bg.addColorStop(0, "#8a6a44");
+  bg.addColorStop(1, "#6b4f2f");
+  ctx.fillStyle = bg;
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = "#3f2d16";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(bx, by, bw, bh);
+
+  // pulsing gold arrow pointing toward the gap / enemy
+  ctx.fillStyle = "rgba(255,215,94," + (0.65 + 0.35 * Math.sin(tick * 0.1)) + ")";
+  const ay = by + bh / 2;
+  ctx.beginPath();
+  ctx.moveTo(SIGN.x - 14, ay - 5);
+  ctx.lineTo(SIGN.x + 4, ay - 5);
+  ctx.lineTo(SIGN.x + 4, ay - 10);
+  ctx.lineTo(SIGN.x + 16, ay);
+  ctx.lineTo(SIGN.x + 4, ay + 10);
+  ctx.lineTo(SIGN.x + 4, ay + 5);
+  ctx.lineTo(SIGN.x - 14, ay + 5);
+  ctx.closePath(); ctx.fill();
+
+  // proximity hint: only while playing and close to the sign
+  if (gameState === "playing" && Math.abs(player.x - SIGN.x) < (SIGN.range || 180)) {
+    const a = 0.75 + 0.25 * Math.sin(tick * 0.09);
+    const ty = by - 16 + Math.sin(tick * 0.06) * 3;   // gentle float above the board
+    ctx.textAlign = "center";
+    ctx.font = "bold 16px Cinzel, Georgia, serif";
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(20,12,4," + a + ")";
+    ctx.strokeText(TEXT.signHint, SIGN.x, ty);
+    ctx.fillStyle = "rgba(255,238,85," + a + ")";
+    ctx.fillText(TEXT.signHint, SIGN.x, ty);
   }
 }
 
@@ -1213,6 +1373,55 @@ function drawHeartShape(x, y, s, full) {
   ctx.restore();
 }
 
+// Five-pointed star used by the world bonus star and the victory screen
+function drawStarShape(cx, cy, r, filled) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rad = (i % 2 === 0) ? r : r * 0.45;
+    const sx = Math.cos(ang) * rad, sy = Math.sin(ang) * rad;
+    if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+  }
+  ctx.closePath();
+  ctx.lineWidth = 2;
+  if (filled) {
+    ctx.shadowColor = "rgba(255,215,94,0.9)";
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = "#ffd75e";
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "#8a5f1e";
+  } else {
+    ctx.fillStyle = "rgba(58,44,24,0.22)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(58,44,24,0.45)";
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Bonus star floating in the world (hidden once collected)
+function drawBonusStar() {
+  if (bonusStarGot) return;
+  const bob = Math.sin(tick * 0.05) * 8;          // gentle up/down float
+  const cx = STAR_POS.x, cy = STAR_POS.y + bob;
+  // soft halo behind it so it reads as "collect me"
+  const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, 46);
+  g.addColorStop(0, "rgba(255,224,102,0.45)");
+  g.addColorStop(1, "rgba(255,224,102,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(cx, cy, 46, 0, 7); ctx.fill();
+  // star itself: rock back and forth slowly
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(Math.sin(tick * 0.04) * 0.4);
+  ctx.translate(-cx, -cy);
+  drawStarShape(cx, cy, 16, true);
+  ctx.restore();
+}
+
 function drawParchmentPanel(x, y, w, h) {
   const g = ctx.createLinearGradient(x, y, x, y + h);
   g.addColorStop(0, "#dcc9a0");
@@ -1256,6 +1465,22 @@ function drawDivider(cx, y, width, color) {
   ctx.closePath(); ctx.fill();
 }
 
+// Dash meter attached above the player — only visible while recharging
+function drawDashMeter() {
+  if (gameState !== "playing") return;
+  if (player.dashCD <= 0) return;   // hide once fully recharged
+  const cx = player.x - camX + player.w / 2;
+  const by = player.y - DM_OFF;
+  const bx = cx - DM_W / 2;
+  const f = 1 - player.dashCD / DASH_CD;
+  ctx.fillStyle = DM_FRAME;
+  ctx.fillRect(bx - 2, by - 2, DM_W + 4, DM_H + 4);
+  ctx.fillStyle = DM_BG;
+  ctx.fillRect(bx, by, DM_W, DM_H);
+  ctx.fillStyle = DM_FILL;
+  ctx.fillRect(bx, by, Math.max(0, DM_W * f), DM_H);
+}
+
 function drawHUD() {
   // hearts on a parchment plaque
   drawParchmentPanel(10, 8, 112, 40);
@@ -1273,45 +1498,22 @@ function drawHUD() {
   const mm = Math.floor(t / 60), ss = String(t % 60).padStart(2, "0");
   ctx.fillText(mm + ":" + ss, W / 2, 38);
 
-  // "DASH TO KILL ENEMY" message - first 6 seconds, or whenever an enemy is close
-  const firstAlive = enemies.find(function (e) { return e.alive; });
-  const nearEnemy = firstAlive && Math.abs(firstAlive.x - player.x) < 380;
-  if (gameState === "playing" && firstAlive && (msgTimer > 0 || nearEnemy)) {
-    const a = 0.6 + 0.4 * Math.sin(tick * 0.12);
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = "rgba(20,12,4," + (a * 0.8) + ")";
-    ctx.font = "bold 24px Cinzel, Georgia, serif";
-    ctx.strokeText("DASH TO KILL ENEMY!", W / 2, 80);
-    ctx.fillStyle = "rgba(255,238,85," + a + ")";
-    ctx.fillText("DASH TO KILL ENEMY!", W / 2, 80);
-    ctx.font = "bold 15px Cinzel, Georgia, serif";
-    ctx.strokeText("press SHIFT", W / 2, 102);
-    ctx.fillStyle = "rgba(125,249,255," + a + ")";
-    ctx.fillText("press SHIFT", W / 2, 102);
+  // "SUPER DASH!" flash — right after a dash-kill launch
+  if (superFlash > 0 && gameState === "playing") {
+    const a = Math.min(1, superFlash / 15);
+    ctx.font = "bold 34px Cinzel, Georgia, serif";
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "rgba(40,20,4," + (a * 0.85) + ")";
+    ctx.strokeText(TEXT.superDashFlash, W / 2, 140);
+    ctx.fillStyle = "rgba(255,215,94," + a + ")";
+    ctx.fillText(TEXT.superDashFlash, W / 2, 140);
   }
-
-  // Dash cooldown bar in a bronze frame
-  ctx.fillStyle = "#6b4a2f";
-  ctx.fillRect(W - 148, 14, 130, 20);
-  ctx.fillStyle = "#221a2c";
-  ctx.fillRect(W - 144, 18, 122, 12);
-  const dashFill = 1 - player.dashCD / DASH_CD;
-  ctx.fillStyle = dashFill >= 1 ? "#7df9ff" : "#3d7f8a";
-  ctx.fillRect(W - 144, 18, Math.max(0, 122 * dashFill), 12);
-  if (dashFill >= 1) {
-    ctx.fillStyle = "rgba(255,255,255," + (0.25 + 0.25 * Math.sin(tick * 0.15)) + ")";
-    ctx.fillRect(W - 144, 18, 122, 4);
-  }
-  ctx.font = "11px Cinzel, Georgia, serif";
-  ctx.textAlign = "right";
-  ctx.fillStyle = "rgba(255,255,255,0.75)";
-  ctx.fillText("DASH [SHIFT]", W - 18, 50);
 
   // Sound state hint
   ctx.textAlign = "left";
   ctx.font = "11px Cinzel, Georgia, serif";
   ctx.fillStyle = "rgba(255,255,255,0.45)";
-  ctx.fillText(AudioSys.started ? (AudioSys.muted ? "MUTED (M)" : "SOUND ON (M)") : "press any key: sound on", 20, H - 14);
+  ctx.fillText(AudioSys.started ? (AudioSys.muted ? TEXT.soundMuted : TEXT.soundOn) : TEXT.soundPrompt, 20, H - 14);
 
   // CONFIG WARNING banner — only shown when game-config.js is missing/broken
   if (CONFIG_ERROR) {
@@ -1339,60 +1541,81 @@ function drawOverlays() {
     // title with drop shadow + gold gradient
     ctx.font = "bold 56px MedievalSharp, Georgia, serif";
     ctx.fillStyle = "rgba(58,44,24,0.5)";
-    ctx.fillText("DASH QUEST", W / 2 + 3, py + 83);
+    ctx.fillText(TEXT.titleGame, W / 2 + 3, py + 83);
     const tg = ctx.createLinearGradient(0, py + 30, 0, py + 90);
     tg.addColorStop(0, "#a3762c");
     tg.addColorStop(0.5, "#e8c86a");
     tg.addColorStop(1, "#8a5f1e");
     ctx.fillStyle = tg;
-    ctx.fillText("DASH QUEST", W / 2, py + 80);
+    ctx.fillText(TEXT.titleGame, W / 2, py + 80);
     ctx.font = "italic 20px Cinzel, Georgia, serif";
     ctx.fillStyle = "#5a4326";
-    ctx.fillText("A medieval dash-and-slash quest", W / 2, py + 118);
+    ctx.fillText(TEXT.titleTagline, W / 2, py + 118);
     drawDivider(W / 2, py + 140, 420, "#8a6a44");
     ctx.font = "17px Cinzel, Georgia, serif";
     ctx.fillStyle = "#3a2c18";
-    ctx.fillText("A / D  move        W or SPACE  jump        SHIFT  dash", W / 2, py + 180);
-    ctx.fillText("Dash into goblins to slay them.", W / 2, py + 214);
-    ctx.fillText("Reach the golden gate before the hourglass runs out!", W / 2, py + 244);
+    ctx.fillText(TEXT.titleControls, W / 2, py + 180);
+    ctx.fillText(TEXT.titleHint1, W / 2, py + 214);
+    ctx.fillText(TEXT.titleHint2, W / 2, py + 244);
     drawDivider(W / 2, py + 272, 420, "#8a6a44");
     ctx.font = "bold 20px Cinzel, Georgia, serif";
     ctx.fillStyle = "rgba(142,31,31," + (0.45 + 0.55 * pulse) + ")";
-    ctx.fillText("- Press any key to begin -", W / 2, py + 316);
+    ctx.fillText(TEXT.titleStart, W / 2, py + 316);
     ctx.font = "12px Cinzel, Georgia, serif";
     ctx.fillStyle = "rgba(58,44,24,0.6)";
-    ctx.fillText("M toggles sound", W / 2, py + 356);
+    ctx.fillText(TEXT.titleSoundHint, W / 2, py + 356);
     return;
   }
   if (gameState === "win" || gameState === "lose") {
     ctx.fillStyle = "rgba(0,0,0,0.6)";
     ctx.fillRect(0, 0, W, H);
-    const px = W / 2 - 260, py = H / 2 - 140, pw = 520, ph = 280;
+    const isWin = gameState === "win";
+    const px = W / 2 - 260, pw = 520;
+    const py = H / 2 - (isWin ? 172 : 140);   // win panel is taller to fit the star row
+    const ph = isWin ? 344 : 280;
     drawParchmentPanel(px, py, pw, ph);
     ctx.textAlign = "center";
     let title, sub;
-    if (gameState === "win") {
-      title = "VICTORY!";
+    if (isWin) {
+      title = TEXT.winTitle;
       const t = Math.max(0, Math.ceil(timeLeft));
-      sub = "Time remaining:  " + Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+      sub = TEXT.winTimePrefix + Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
     } else {
-      title = "GAME OVER";
-      sub = loseReason === "lose_time" ? "You ran out of time!"
-          : loseReason === "lose_void" ? "The void claimed you!"
-          : "You were defeated!";
+      title = TEXT.loseTitle;
+      sub = loseReason === "lose_time" ? TEXT.loseReasonTime
+          : loseReason === "lose_void" ? TEXT.loseReasonVoid
+          : TEXT.loseReasonDefeat;
     }
-    ctx.font = "bold 50px MedievalSharp, Georgia, serif";
+    ctx.font = "bold " + (isWin ? 46 : 50) + "px MedievalSharp, Georgia, serif";
     ctx.fillStyle = "rgba(58,44,24,0.5)";
-    ctx.fillText(title, W / 2 + 3, py + 83);
-    ctx.fillStyle = gameState === "win" ? "#8a5f1e" : "#8e1f1f";
-    ctx.fillText(title, W / 2, py + 80);
-    drawDivider(W / 2, py + 106, 340, "#8a6a44");
+    ctx.fillText(title, W / 2 + 3, py + (isWin ? 70 : 83));
+    ctx.fillStyle = isWin ? "#8a5f1e" : "#8e1f1f";
+    ctx.fillText(title, W / 2, py + (isWin ? 67 : 80));
+    drawDivider(W / 2, py + (isWin ? 92 : 106), 340, "#8a6a44");
+    if (isWin) {
+      // Star rating row: time / no-damage / bonus star
+      const starY = py + 150;
+      const starX = [W / 2 - 160, W / 2, W / 2 + 160];
+      const earned = [winStars.time, winStars.noHit, winStars.bonus];
+      const labels = [TEXT.starTime, TEXT.starNoHit, TEXT.starBonus];
+      for (let i = 0; i < 3; i++) {
+        const glow = earned[i] ? 1 + 0.06 * Math.sin(tick * 0.09 + i * 1.3) : 1;
+        ctx.save();
+        ctx.translate(starX[i], starY);
+        ctx.scale(glow, glow);   // earned stars gently throb
+        drawStarShape(0, 0, 24, earned[i]);
+        ctx.restore();
+        ctx.font = "13px Cinzel, Georgia, serif";
+        ctx.fillStyle = earned[i] ? "#6b4a12" : "rgba(58,44,24,0.45)";
+        ctx.fillText(labels[i], starX[i], starY + 42);
+      }
+    }
     ctx.font = "21px Cinzel, Georgia, serif";
     ctx.fillStyle = "#3a2c18";
-    ctx.fillText(sub, W / 2, py + 148);
+    ctx.fillText(sub, W / 2, py + (isWin ? 242 : 148));
     ctx.font = "bold 18px Cinzel, Georgia, serif";
     ctx.fillStyle = "rgba(90,67,38," + (0.5 + 0.5 * pulse) + ")";
-    ctx.fillText("- Press R to ride again -", W / 2, py + 208);
+    ctx.fillText(TEXT.playAgain, W / 2, py + (isWin ? 298 : 208));
   }
 }
 
@@ -1405,13 +1628,16 @@ function draw() {
   ctx.translate(-camX, 0);
   for (const pl of PLATFORMS) drawPlatform(pl);
   for (const t of torches) drawTorch(t);
+  drawSign();
   drawMotesPreview(camX);
   drawGoalGate();
+  drawBonusStar();
   drawEnemies();
   drawPlayer();
   drawParticles();
   ctx.restore();
   drawVoidFog();
+  drawDashMeter();
   drawHUD();
   drawOverlays();
   ctx.restore();
